@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Convergence Insufficiency RCT study</title>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&family=Roboto:wght@300;400&display=swap" rel="stylesheet">
+
+    <!-- MediaPipe Face Mesh -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+
+    <!-- TensorFlow.js + COCO-SSD for pen detection -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.10.0/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+
+    <style>
+        :root {
+            --primary-color: #00d4ff;
+            --success-color: #00ff88;
+            --bg-color: #020205;
+            --container-bg: rgba(15, 15, 25, 0.85);
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: 'Roboto', sans-serif;
+            background-color: var(--bg-color);
+            color: white;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            overflow: hidden;
+        }
+
+        .stars-container {
+            position: fixed;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            z-index: -1;
+            background: radial-gradient(ellipse at bottom, #1B2735 0%, #090A0F 100%);
+        }
+
+        .star {
+            position: absolute;
+            background: white;
+            border-radius: 50%;
+            opacity: 0.5;
+            animation: twinkle var(--duration) infinite ease-in-out;
+        }
+
+        @keyframes twinkle {
+            0%, 100% { opacity: 0.3; transform: scale(1); }
+            50% { opacity: 1; transform: scale(1.2); }
+        }
+
+        .container {
+            background: var(--container-bg);
+            padding: 40px;
+            border-radius: 20px;
+            box-shadow: 0 0 20px rgba(0, 212, 255, 0.2);
+            border: 1px solid rgba(0, 212, 255, 0.3);
+            width: 90%;
+            max-width: 480px;
+            text-align: center;
+            backdrop-filter: blur(10px);
+            z-index: 1;
+        }
+
+        h1, h2, h3, #timer { font-family: 'Orbitron', sans-serif; text-transform: uppercase; letter-spacing: 2px; }
+        h1 { font-size: 1.5rem; color: var(--primary-color); margin-bottom: 20px; }
+        .hidden { display: none !important; }
+
+        input[type="text"] {
+            width: 100%; padding: 15px; margin: 20px 0;
+            background: rgba(255, 255, 255, 0.1); border: 2px solid var(--primary-color);
+            border-radius: 10px; color: white; font-size: 20px; text-align: center;
+            font-family: 'Orbitron', sans-serif; outline: none;
+        }
+
+        button {
+            padding: 15px 30px; font-family: 'Orbitron', sans-serif; font-size: 14px;
+            font-weight: bold; color: var(--bg-color); background-color: var(--primary-color);
+            border: none; border-radius: 10px; cursor: pointer; width: 100%; transition: 0.3s;
+            box-shadow: 0 0 15px rgba(0, 212, 255, 0.4); margin-bottom: 10px;
+        }
+
+        button:hover { transform: scale(1.02); box-shadow: 0 0 25px rgba(0, 212, 255, 0.6); }
+        .btn-secondary { background-color: #6c757d; color: white; box-shadow: none; }
+
+        #timer { font-size: 70px; margin: 30px 0; color: white; text-shadow: 0 0 20px var(--primary-color); }
+        .error { color: #ff4d4d; font-size: 14px; margin-bottom: 10px; display: none; }
+        .creator-info { margin-top: 25px; font-size: 10px; color: rgba(255, 255, 255, 0.4); font-family: 'Orbitron', sans-serif; }
+        #loading { margin-top: 15px; color: var(--primary-color); font-weight: bold; }
+
+        /* ===================== CAMERA UI ===================== */
+        #cameraContainer {
+            position: relative;
+            width: 100%;
+            height: 300px;
+            margin: 15px 0;
+            border-radius: 15px;
+            overflow: hidden;
+            border: 2px solid var(--primary-color);
+            background: #000;
+        }
+
+        #webcam {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1);
+        }
+
+        /* Canvas overlay ON TOP of video — mirrored to match video */
+        #overlayCanvas {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            transform: scaleX(-1);
+            pointer-events: none;
+        }
+
+        .scan-line {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 3px;
+            background: var(--success-color);
+            box-shadow: 0 0 15px var(--success-color);
+            animation: scan 1.5s infinite linear;
+            z-index: 5;
+        }
+
+        @keyframes scan {
+            0% { top: 0; }
+            50% { top: 100%; }
+            100% { top: 0; }
+        }
+
+        /* Status bar di bawah */
+        #statusBar {
+            display: flex;
+            justify-content: space-between;
+            margin: 8px 0;
+            font-size: 11px;
+            font-family: 'Orbitron', sans-serif;
+        }
+
+        .status-pill {
+            padding: 4px 10px;
+            border-radius: 20px;
+            border: 1px solid;
+            font-size: 10px;
+        }
+        .status-eye {
+            color: #FFD700;
+            border-color: #FFD700;
+        }
+        .status-pen {
+            color: #00d4ff;
+            border-color: #00d4ff;
+        }
+        .status-active { opacity: 1; }
+        .status-inactive { opacity: 0.35; }
+
+        /* Legend */
+        .legend {
+            display: flex;
+            justify-content: center;
+            gap: 20px;
+            margin: 5px 0 12px;
+            font-size: 11px;
+        }
+        .legend-item { display: flex; align-items: center; gap: 6px; }
+        .legend-box {
+            width: 14px; height: 10px;
+            border: 2px solid;
+            border-radius: 2px;
+        }
+        .legend-eye { border-color: #FFD700; }
+        .legend-pen { border-color: #00d4ff; }
+
+        #modelStatus {
+            font-size: 11px;
+            color: rgba(255,255,255,0.5);
+            margin-bottom: 8px;
+            font-family: 'Orbitron', sans-serif;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="stars-container" id="stars"></div>
+
+    <!-- PAGE 1: Login -->
+    <div id="page1" class="container">
+        <h1>Pen Push-Up<br>Therapy</h1>
+        <p>Sila masukkan ID anda</p>
+        <input type="text" id="participantId" placeholder="P001" maxlength="4">
+        <p id="errorMsg" class="error">ID TIDAK SAH (P001-P099 SAHAJA)</p>
+        <button onclick="login()">LOG MASUK</button>
+        <div class="creator-info">
+            Created by: Muhammad Syafiq Hakimi bin Osman<br>
+            Version : V3.0 (Eye + Pen Tracking)
+        </div>
+    </div>
+
+    <!-- PAGE CAMERA: Eye + Pen Tracking -->
+    <div id="pageCamera" class="container hidden">
+        <h3 id="scanTitle">PENGESANAN AKTIF</h3>
+        <p style="font-size: 11px; color: #aaa;">Pastikan muka & hujung pen kelihatan</p>
+
+        <div id="modelStatus">⏳ Memuatkan model AI...</div>
+
+        <div id="cameraContainer">
+            <video id="webcam" autoplay playsinline muted></video>
+            <canvas id="overlayCanvas"></canvas>
+            <div class="scan-line" id="scanLine"></div>
+        </div>
+
+        <!-- Legend -->
+        <div class="legend">
+            <div class="legend-item">
+                <div class="legend-box legend-eye"></div>
+                <span style="color:#FFD700">Kedua-dua Mata</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-box legend-pen"></div>
+                <span style="color:#00d4ff">Hujung Pen</span>
+            </div>
+        </div>
+
+        <!-- Status pills -->
+        <div id="statusBar">
+            <span class="status-pill status-eye status-inactive" id="eyeStatus">👁 MATA: —</span>
+            <span class="status-pill status-pen status-inactive" id="penStatus">✏ PEN: —</span>
+        </div>
+
+        <button id="confirmBtn" class="hidden" style="background-color: var(--success-color); color: black;" onclick="confirmDetection()">✓ SAHKAN & TERUSKAN</button>
+        <button class="btn-secondary" onclick="cancelScan()">BATAL</button>
+    </div>
+
+    <!-- PAGE TIMER -->
+    <div id="pageTimer" class="container hidden">
+        <h3 id="welcomeText">ID: -</h3>
+        <p style="color: var(--primary-color); font-family: 'Orbitron';">SESI <span id="sessionCount">1</span> / 3</p>
+
+        <div id="timer">05:00</div>
+
+        <button id="startBtn" onclick="initiateClockIn()">MULA UJIAN (CLOCK IN)</button>
+        <button id="endBtn" class="hidden" style="background-color: var(--success-color); color: black;" onclick="initiateClockOut()">TAMAT UJIAN (CLOCK OUT)</button>
+
+        <div id="postSessionBtns" class="hidden">
+            <p>Sesi tamat! Sedia untuk sesi seterusnya?</p>
+            <button onclick="nextSession()">TERUSKAN SESI</button>
+            <button class="btn-secondary" onclick="saveAndExit()">SIMPAN & KELUAR</button>
+        </div>
+
+        <div id="loading" class="hidden">MENYIMPAN DATA...</div>
+    </div>
+
+    <script>
+    // ===================== STARS =====================
+    function createStars() {
+        const container = document.getElementById('stars');
+        for (let i = 0; i < 150; i++) {
+            const star = document.createElement('div');
+            star.className = 'star';
+            const size = Math.random() * 3 + 'px';
+            star.style.width = size; star.style.height = size;
+            star.style.top = Math.random() * 100 + '%';
+            star.style.left = Math.random() * 100 + '%';
+            star.style.setProperty('--duration', (Math.random() * 3 + 2) + 's');
+            container.appendChild(star);
+        }
+    }
+    createStars();
+
+    // ===================== CONFIG =====================
+    const SESSION_DURATION = 5 * 60;
+    const MAX_SESSIONS = 3;
+    const scriptURL = "https://script.google.com/macros/s/AKfycbxsyq0S0nz_OYHcbkqB6bgDnhKbe8BclIWkafvSd3sgi28a16_x2xiFi061m8-hNYY_wg/exec";
+
+    let sessionNo = 1;
+    let clockInTime = null;
+    let visualTimerInterval = null;
+    let scanActionType = "";
+    let streamRef = null;
+
+    // Tracking state
+    let faceMesh = null;
+    let cocoModel = null;
+    let trackingActive = false;
+    let animFrameId = null;
+    let eyesDetected = false;
+    let penDetected = false;
+    let bothDetectedCount = 0; // frames where both detected
+
+    // Eye landmark indices (MediaPipe Face Mesh)
+    // Left eye: 33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246
+    // Right eye: 362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398
+    const LEFT_EYE_IDX  = [33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246];
+    const RIGHT_EYE_IDX = [362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398];
+
+    window.onload = () => {
+        const savedId = localStorage.getItem("participantId");
+        if (savedId) document.getElementById("participantId").value = savedId;
+        // Pre-load models in background — silently, won't block UI
+        setTimeout(() => preloadModels(), 500);
+    };
+
+    // ===================== MODEL PRELOAD =====================
+    async function preloadModels() {
+        // Only try if libraries are available
+        try {
+            if (typeof cocoSsd !== 'undefined') {
+                cocoModel = await cocoSsd.load();
+                console.log("✅ COCO-SSD loaded");
+            } else {
+                console.warn("COCO-SSD not available");
+            }
+        } catch(e) {
+            console.warn("COCO-SSD failed to load:", e);
+            cocoModel = null;
+        }
+    }
+
+    // ===================== PAGE NAV =====================
+    function showPage(pageId) {
+        ['page1','pageCamera','pageTimer'].forEach(id =>
+            document.getElementById(id).classList.add("hidden"));
+        document.getElementById(pageId).classList.remove("hidden");
+    }
+
+    function login() {
+        const idInput = document.getElementById("participantId").value.toUpperCase();
+        if (/^P0(?:0[1-9]|[1-9][0-9])$/.test(idInput)) {
+            localStorage.setItem("participantId", idInput);
+            sessionNo = 1;
+            document.getElementById("welcomeText").innerText = `ID: ${idInput}`;
+            document.getElementById("sessionCount").innerText = sessionNo;
+            resetTimerUI();
+            showPage("pageTimer");
+        } else {
+            document.getElementById("errorMsg").style.display = "block";
+        }
+    }
+
+    function resetTimerUI() {
+        updateTimerDisplay(SESSION_DURATION);
+        document.getElementById("startBtn").classList.remove("hidden");
+        document.getElementById("endBtn").classList.add("hidden");
+        document.getElementById("postSessionBtns").classList.add("hidden");
+        document.getElementById("startBtn").innerText = "MULA UJIAN (CLOCK IN)";
+    }
+
+    // ===================== CLOCK IN / OUT =====================
+    function initiateClockIn() {
+        scanActionType = "IN";
+        document.getElementById("scanTitle").innerText = "CLOCK-IN: SCAN AKTIF";
+        startCameraWithTracking();
+    }
+
+    function initiateClockOut() {
+        scanActionType = "OUT";
+        document.getElementById("scanTitle").innerText = "CLOCK-OUT: SCAN AKTIF";
+        startCameraWithTracking();
+    }
+
+    // ===================== CAMERA START =====================
+    async function startCameraWithTracking() {
+        showPage("pageCamera");
+
+        // Reset state
+        eyesDetected = false;
+        penDetected = false;
+        bothDetectedCount = 0;
+        document.getElementById("confirmBtn").classList.add("hidden");
+        document.getElementById("eyeStatus").className = "status-pill status-eye status-inactive";
+        document.getElementById("eyeStatus").innerText = "👁 MATA: —";
+        document.getElementById("penStatus").className = "status-pill status-pen status-inactive";
+        document.getElementById("penStatus").innerText = "✏ PEN: —";
+        document.getElementById("modelStatus").innerText = "⏳ Memulakan kamera...";
+
+        const video = document.getElementById("webcam");
+
+        try {
+            streamRef = await navigator.mediaDevices.getUserMedia({
+                video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }
+            });
+            video.srcObject = streamRef;
+            await new Promise(r => video.onloadedmetadata = r);
+            video.play();
+
+            // Size canvas to match video
+            const canvas = document.getElementById("overlayCanvas");
+            canvas.width = video.videoWidth || 640;
+            canvas.height = video.videoHeight || 480;
+
+            // Try load FaceMesh
+            document.getElementById("modelStatus").innerText = "⏳ Memuatkan Face Mesh...";
+            await initFaceMesh();
+
+            // Try load COCO-SSD
+            if (!cocoModel && typeof cocoSsd !== 'undefined') {
+                try {
+                    document.getElementById("modelStatus").innerText = "⏳ Memuatkan model pen...";
+                    cocoModel = await cocoSsd.load();
+                } catch(e) {
+                    console.warn("COCO load failed:", e);
+                    cocoModel = null;
+                }
+            }
+
+            if (!faceMesh && !cocoModel) {
+                document.getElementById("modelStatus").innerText = "⚠ Model gagal load — kamera sahaja aktif";
+            } else {
+                document.getElementById("modelStatus").innerText = "✅ Model siap — tracking aktif";
+            }
+
+            trackingActive = true;
+            runTrackingLoop();
+
+        } catch (err) {
+            console.error(err);
+            alert("Sila benarkan akses kamera untuk meneruskan.");
+            showPage("pageTimer");
+        }
+    }
+
+    // ===================== FACE MESH INIT =====================
+    async function initFaceMesh() {
+        if (faceMesh) return;
+        if (typeof FaceMesh === 'undefined') {
+            console.warn("FaceMesh library not loaded");
+            return;
+        }
+        try {
+            faceMesh = new FaceMesh({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
+            });
+            faceMesh.setOptions({
+                maxNumFaces: 1,
+                refineLandmarks: false,
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+            faceMesh.onResults(onFaceMeshResults);
+            await faceMesh.initialize();
+        } catch(e) {
+            console.warn("FaceMesh init error:", e);
+            faceMesh = null;
+        }
+    }
+
+    // ===================== LAST FACE RESULT =====================
+    let lastFaceResult = null;
+    function onFaceMeshResults(results) {
+        lastFaceResult = results;
+    }
+
+    // ===================== MAIN TRACKING LOOP =====================
+    async function runTrackingLoop() {
+        if (!trackingActive) return;
+
+        const video = document.getElementById("webcam");
+        const canvas = document.getElementById("overlayCanvas");
+        const ctx = canvas.getContext("2d");
+
+        // Send frame to FaceMesh
+        try {
+            await faceMesh.send({ image: video });
+        } catch(e) {}
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        let eyeBox = null;
+        let penBox = null;
+
+        // --- DRAW EYES BOX ---
+        if (lastFaceResult && lastFaceResult.multiFaceLandmarks && lastFaceResult.multiFaceLandmarks.length > 0) {
+            const landmarks = lastFaceResult.multiFaceLandmarks[0];
+            const W = canvas.width, H = canvas.height;
+
+            // Get bounding box of both eyes combined
+            const eyeIndices = [...LEFT_EYE_IDX, ...RIGHT_EYE_IDX];
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+            eyeIndices.forEach(idx => {
+                const pt = landmarks[idx];
+                const x = pt.x * W;
+                const y = pt.y * H;
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+            });
+
+            // Add padding
+            const pad = 18;
+            minX = Math.max(0, minX - pad);
+            minY = Math.max(0, minY - pad);
+            maxX = Math.min(W, maxX + pad);
+            maxY = Math.min(H, maxY + pad);
+
+            eyeBox = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+            eyesDetected = true;
+
+            // Draw yellow box
+            ctx.strokeStyle = '#FFD700';
+            ctx.lineWidth = 2.5;
+            ctx.shadowColor = '#FFD700';
+            ctx.shadowBlur = 8;
+            ctx.strokeRect(eyeBox.x, eyeBox.y, eyeBox.w, eyeBox.h);
+            ctx.shadowBlur = 0;
+
+            // Corner marks
+            drawCorners(ctx, eyeBox.x, eyeBox.y, eyeBox.w, eyeBox.h, '#FFD700', 12);
+
+            // Label
+            ctx.fillStyle = '#FFD700';
+            ctx.font = 'bold 11px Orbitron, sans-serif';
+            ctx.fillText('MATA', eyeBox.x + 4, eyeBox.y - 5);
+
+        } else {
+            eyesDetected = false;
+        }
+
+        // --- DETECT PEN with COCO-SSD ---
+        if (cocoModel) {
+            try {
+                const predictions = await cocoModel.detect(video);
+                // Look for: 'cell phone', 'remote', 'toothbrush', 'knife', 'scissors' — anything thin/stick-like
+                // Also check any object near face as potential pen
+                const penLike = predictions.filter(p =>
+                    ['toothbrush','remote','cell phone','knife','scissors','fork','spoon','baseball bat','tennis racket'].includes(p.class)
+                    && p.score > 0.3
+                );
+
+                if (penLike.length > 0) {
+                    // Pick the one closest to the face / highest confidence
+                    const best = penLike.sort((a,b) => b.score - a.score)[0];
+                    const W = canvas.width, H = canvas.height;
+                    const vW = video.videoWidth, vH = video.videoHeight;
+                    const scaleX = W / vW, scaleY = H / vH;
+
+                    const [bx, by, bw, bh] = best.bbox;
+                    // Scale bounding box
+                    const sx = bx * scaleX, sy = by * scaleY;
+                    const sw = bw * scaleX, sh = bh * scaleY;
+
+                    // Hujung pen = tip = smaller y end (top of bbox if pen held pointing up)
+                    // We draw a small box around the tip
+                    const tipSize = 30;
+                    const tipX = sx + sw / 2 - tipSize / 2;
+                    const tipY = sy; // top of bbox as tip
+
+                    penBox = { x: tipX, y: tipY, w: tipSize, h: tipSize, full: { x:sx, y:sy, w:sw, h:sh } };
+                    penDetected = true;
+
+                    // Draw full object outline (faint blue)
+                    ctx.strokeStyle = 'rgba(0, 212, 255, 0.35)';
+                    ctx.lineWidth = 1.5;
+                    ctx.strokeRect(sx, sy, sw, sh);
+
+                    // Draw tip box (bright blue)
+                    ctx.strokeStyle = '#00d4ff';
+                    ctx.lineWidth = 2.5;
+                    ctx.shadowColor = '#00d4ff';
+                    ctx.shadowBlur = 10;
+                    ctx.strokeRect(tipX, tipY, tipSize, tipSize);
+                    ctx.shadowBlur = 0;
+                    drawCorners(ctx, tipX, tipY, tipSize, tipSize, '#00d4ff', 8);
+
+                    // Label
+                    ctx.fillStyle = '#00d4ff';
+                    ctx.font = 'bold 11px Orbitron, sans-serif';
+                    ctx.fillText(`HUJUNG PEN`, tipX, tipY - 5);
+                    ctx.fillStyle = 'rgba(0,212,255,0.6)';
+                    ctx.font = '10px sans-serif';
+                    ctx.fillText(`${Math.round(best.score * 100)}%`, tipX + tipSize + 4, tipY + 12);
+
+                } else {
+                    penDetected = false;
+                }
+            } catch(e) {
+                penDetected = false;
+            }
+        }
+
+        // --- UPDATE STATUS UI ---
+        updateStatusUI();
+
+        // Show confirm when mata dikesan
+        if (eyesDetected && penDetected) bothDetectedCount++;
+        if (eyesDetected || bothDetectedCount >= 1) {
+            document.getElementById("confirmBtn").classList.remove("hidden");
+        }
+
+        // Fallback: tunjuk butang confirm lepas 8s kalau model fail
+        if (!window._fallbackTimer) {
+            window._fallbackTimer = setTimeout(() => {
+                document.getElementById("confirmBtn").classList.remove("hidden");
+                if (!eyesDetected && !penDetected) {
+                    document.getElementById("modelStatus").innerText = "⚠ Tracking terhad — proceed manual";
+                }
+            }, 8000);
+        }
+
+        // Continue loop
+        animFrameId = requestAnimationFrame(runTrackingLoop);
+    }
+
+    function drawCorners(ctx, x, y, w, h, color, len) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 3;
+        // TL
+        ctx.beginPath(); ctx.moveTo(x, y + len); ctx.lineTo(x, y); ctx.lineTo(x + len, y); ctx.stroke();
+        // TR
+        ctx.beginPath(); ctx.moveTo(x + w - len, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + len); ctx.stroke();
+        // BL
+        ctx.beginPath(); ctx.moveTo(x, y + h - len); ctx.lineTo(x, y + h); ctx.lineTo(x + len, y + h); ctx.stroke();
+        // BR
+        ctx.beginPath(); ctx.moveTo(x + w - len, y + h); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w, y + h - len); ctx.stroke();
+    }
+
+    function updateStatusUI() {
+        const eyeEl = document.getElementById("eyeStatus");
+        const penEl = document.getElementById("penStatus");
+
+        if (eyesDetected) {
+            eyeEl.className = "status-pill status-eye status-active";
+            eyeEl.innerText = "👁 MATA: DIKESAN";
+        } else {
+            eyeEl.className = "status-pill status-eye status-inactive";
+            eyeEl.innerText = "👁 MATA: MENCARI...";
+        }
+
+        if (penDetected) {
+            penEl.className = "status-pill status-pen status-active";
+            penEl.innerText = "✏ PEN: DIKESAN";
+        } else {
+            penEl.className = "status-pill status-pen status-inactive";
+            penEl.innerText = "✏ PEN: MENCARI...";
+        }
+    }
+
+    // ===================== STOP TRACKING =====================
+    function stopTracking() {
+        trackingActive = false;
+        if (animFrameId) { cancelAnimationFrame(animFrameId); animFrameId = null; }
+        if (window._fallbackTimer) { clearTimeout(window._fallbackTimer); window._fallbackTimer = null; }
+        if (streamRef) {
+            streamRef.getTracks().forEach(t => t.stop());
+            streamRef = null;
+        }
+        lastFaceResult = null;
+        const canvas = document.getElementById("overlayCanvas");
+        if (canvas) canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+    }
+
+    function cancelScan() {
+        stopTracking();
+        showPage("pageTimer");
+    }
+
+    function confirmDetection() {
+        stopTracking();
+        if (scanActionType === "IN") runClockInProcess();
+        else if (scanActionType === "OUT") runClockOutProcess();
+    }
+
+    // ===================== TIMER LOGIC =====================
+    function runClockInProcess() {
+        showPage("pageTimer");
+        document.getElementById("startBtn").classList.add("hidden");
+        clockInTime = new Date();
+        startVisualTimer();
+    }
+
+    function startVisualTimer() {
+        let timeLeft = SESSION_DURATION;
+        updateTimerDisplay(timeLeft);
+        visualTimerInterval = setInterval(() => {
+            const now = new Date();
+            const diffSeconds = Math.floor((now - clockInTime) / 1000);
+            timeLeft = SESSION_DURATION - diffSeconds;
+            if (timeLeft <= 0) {
+                timeLeft = 0;
+                clearInterval(visualTimerInterval);
+                document.getElementById("endBtn").classList.remove("hidden");
+            }
+            updateTimerDisplay(timeLeft);
+        }, 1000);
+    }
+
+    function runClockOutProcess() {
+        showPage("pageTimer");
+        document.getElementById("endBtn").classList.add("hidden");
+        const clockOutTime = new Date();
+        sendDataToBackend("Completed", clockInTime, clockOutTime);
+    }
+
+    function updateTimerDisplay(seconds) {
+        const m = Math.floor(seconds / 60).toString().padStart(2, '0');
+        const s = (seconds % 60).toString().padStart(2, '0');
+        document.getElementById("timer").innerText = `${m}:${s}`;
+    }
+
+    function nextSession() {
+        sessionNo++;
+        document.getElementById("sessionCount").innerText = sessionNo;
+        resetTimerUI();
+    }
+
+    function saveAndExit() {
+        document.getElementById("pageTimer").innerHTML = "<h1>TERIMA KASIH</h1><p>Data klinikal anda telah selamat direkodkan.</p>";
+    }
+
+    function sendDataToBackend(status, startObj, endObj) {
+        const loadingDiv = document.getElementById("loading");
+        loadingDiv.classList.remove("hidden");
+        loadingDiv.innerText = "MENYIMPAN DATA BIOMETRIK...";
+        document.getElementById("postSessionBtns").classList.add("hidden");
+
+        const pID = localStorage.getItem("participantId");
+        const pDate = startObj.toLocaleDateString('en-GB');
+        const startTime = startObj.toLocaleTimeString('en-GB');
+        const endTime = endObj.toLocaleTimeString('en-GB');
+        const duration = ((endObj - startObj) / 60000).toFixed(2);
+
+        const payload = { pID, pDate, startTime, endTime, duration, sessionNumber: sessionNo, status };
+
+        fetch(scriptURL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(payload)
+        }).then(() => {
+            loadingDiv.innerText = "✓ REKOD DISAHKAN";
+            setTimeout(() => {
+                loadingDiv.classList.add("hidden");
+                if (sessionNo < MAX_SESSIONS) {
+                    document.getElementById("postSessionBtns").classList.remove("hidden");
+                } else {
+                    saveAndExit();
+                }
+            }, 2000);
+        }).catch(() => {
+            loadingDiv.innerText = "✕ RALAT SERVER";
+        });
+    }
+    </script>
+</body>
+</html>
